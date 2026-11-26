@@ -1,0 +1,56 @@
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# React and Node.js
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Editor files
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*.iml
+
+# Secrets and environment variables
+.env
+.env.*
+!.env.example
+
+# Docker
+docker-compose.override.yml
+
+# Java Spring Boot
+target/
+*.class
+
+# Sensitive backend configuration
+application-local.properties
+application-local.yml
+application-local.yaml
+
+# System files
+.DS_Store
+Thumbs.db
+
+# Local MongoDB database
+.mongodb_data/
+
+# Backup ZIP files
+backendbur.zip
+backend/kestrelprepfolder.zip
+
+# VS Code extension build output
+vscode-extension/out/

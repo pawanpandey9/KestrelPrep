@@ -1,0 +1,32 @@
+# ── What NOT to send to the Docker build daemon ──────────────────────────────
+# Every listed path is excluded from the build context, which means
+# "docker build" doesn't upload it to the daemon and can't copy it into layers.
+
+# Maven output — the build stage compiles from source; local target/ is irrelevant
+target/
+
+# Git internals — never needed inside the image
+.git/
+.gitignore
+
+# Secrets — the most important rule: never bake real secrets into an image
+.env
+.env.*
+!.env.example
+
+# IDE / editor artefacts
+.idea/
+*.iml
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Test outputs / coverage reports
+*.log
+run*.log

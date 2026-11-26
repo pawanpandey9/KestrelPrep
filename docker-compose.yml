@@ -1,0 +1,136 @@
+# =============================================================================
+# KestrelPrep – Docker Compose (Lightweight Architecture)
+#
+# Usage:
+#   cp .env.example .env          # fill in real values
+#   docker compose up --build -d  # build image + start all services
+#   docker compose logs -f api    # tail API logs
+#
+# Host ports for dev (Mongo 27017, Redis 6379) are defined in
+# docker-compose.override.yml, which Compose picks up automatically in development.
+# In production, do NOT use that override file.
+#
+# Mailpit is a local-only mail catcher (UI at http://localhost:8025).
+# =============================================================================
+
+name: kestrelprep
+
+# ── Shared network ────────────────────────────────────────────────────────────
+networks:
+  kestrel-net:
+    driver: bridge
+
+# ── Persistent volumes ────────────────────────────────────────────────────────
+volumes:
+  mongo-data:
+  redis-data:
+
+services:
+
+  # ── MongoDB ─────────────────────────────────────────────────────────────────
+  mongo:
+    image: mongo:7.0
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
+      MONGO_INITDB_DATABASE: kestrelprep
+    volumes:
+      - mongo-data:/data/db
+    networks:
+      - kestrel-net
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ── Redis ────────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7.2-alpine
+    restart: unless-stopped
+    command: >
+      redis-server
+      --requirepass ${REDIS_PASSWORD}
+      --appendonly yes
+      --appendfsync everysec
+    volumes:
+      - redis-data:/data
+    networks:
+      - kestrel-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── Mailpit – local email catcher ─────────────────────────────────────────────
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    networks:
+      - kestrel-net
+    ports:
+      - "8025:8025"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8025/api/v1/info"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  # ── API (Spring Boot, profile=api) ───────────────────────────────────────────
+  api:
+    build:
+      context: ./backend/kestrelprep-backend
+      dockerfile: Dockerfile
+    image: kestrelprep-backend:latest
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: api
+      # MongoDB — authenticated URI (must match MONGO_ROOT_USER/PASSWORD above)
+      MONGODB_URI: mongodb://${MONGO_ROOT_USER}:${MONGO_ROOT_PASSWORD}@mongo:27017/kestrelprep?authSource=admin
+      # Redis — URL includes password
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      # Auth secrets (fail fast if missing — see JwtService / RedisAuthService)
+      JWT_SECRET: ${JWT_SECRET}
+      OTP_HMAC_SECRET: ${OTP_HMAC_SECRET}
+      # Email
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-smtp}
+      EMAIL_FROM: ${EMAIL_FROM}
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_USER: "${SMTP_USER:-}"
+      SMTP_PASS: "${SMTP_PASS:-}"
+      SMTP_AUTH: ${SMTP_AUTH:-true}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-false}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      # Frontend / CORS
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      # Gemini AI
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+    ports:
+      - "8080:8080"
+    networks:
+      - kestrel-net
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/api/auth/verify-email"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
