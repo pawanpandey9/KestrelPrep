@@ -2,7 +2,9 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import SidebarLayout from '../components/SidebarLayout'
+import DailyStreakCard, { type StreakStatus } from '../components/DailyStreakCard'
 import { apiFetch } from '../utils/api'
+import { getRoleDisplayName } from '../utils/roles'
 
 interface Interview {
   id?: string
@@ -29,18 +31,32 @@ function Dashboard() {
 
   const [profileImage, setProfileImage] = useState('')
   const [resumeName, setResumeName] = useState('')
+  const [username, setUsername] = useState<string>(user?.username || '')
+  const [initialStreak, setInitialStreak] = useState<StreakStatus | null>(null)
 
-  // Fetch profile image and resume name from backend on mount
+  // Fetch profile image, username, streak and resume name from backend on mount
   useEffect(() => {
     if (!token) return
 
     const fetchProfileMeta = async () => {
       try {
-        const metaRes = await apiFetch('/api/profile/me')
+        let tz = 'UTC'
+        try {
+          tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+        } catch {
+          tz = 'UTC'
+        }
+        const metaRes = await apiFetch(`/api/profile/me?tz=${encodeURIComponent(tz)}`)
         if (!metaRes.ok) return
         const meta = await metaRes.json()
 
         setResumeName(meta.resumeName || '')
+        if (meta.username) {
+          setUsername(meta.username)
+        }
+        if (meta.streak) {
+          setInitialStreak(meta.streak)
+        }
 
         if (meta.profileImageId) {
           const imgRes = await apiFetch('/api/profile/image')
@@ -111,20 +127,7 @@ function Dashboard() {
         ).toFixed(1)
       : '--'
 
-  const getRoleName = (role: string) => {
-    switch (role) {
-      case 'tech':
-        return 'Technology'
-      case 'mechanical':
-        return 'Mechanical'
-      case 'ca':
-        return 'CA / Finance'
-      case 'sales':
-        return 'Sales'
-      default:
-        return role
-    }
-  }
+  const getRoleName = (role: string) => getRoleDisplayName(role)
 
   const formatDate = (date?: string) => {
     if (!date) return 'Recently'
@@ -168,6 +171,13 @@ function Dashboard() {
         </div>
 
 
+        {/* DAILY CHECK-IN STREAK */}
+
+        <div className="mt-8">
+          <DailyStreakCard initialStreak={initialStreak} />
+        </div>
+
+
         {/* PROFILE + INTERVIEW */}
 
         <div className="mt-8 grid gap-6 lg:grid-cols-3">
@@ -195,6 +205,12 @@ function Dashboard() {
                 <h2 className="truncate text-lg font-semibold">
                   {user?.name || 'User'}
                 </h2>
+
+                {username && (
+                  <p className="truncate text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                    @{username}
+                  </p>
+                )}
 
                 <p className="truncate text-sm text-slate-500 dark:text-slate-400">
                   {user?.email || ''}

@@ -19,6 +19,8 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 import com.kestrelprep.kestrelprep_backend.model.User;
+import com.kestrelprep.kestrelprep_backend.model.UserRepository;
+import com.kestrelprep.kestrelprep_backend.util.UsernameUtils;
 import com.mongodb.client.result.UpdateResult;
 
 /**
@@ -36,9 +38,11 @@ public class UserMigrationRunner implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(UserMigrationRunner.class);
 
     private final MongoTemplate mongoTemplate;
+    private final UserRepository userRepository;
 
-    public UserMigrationRunner(MongoTemplate mongoTemplate) {
+    public UserMigrationRunner(MongoTemplate mongoTemplate, UserRepository userRepository) {
         this.mongoTemplate = mongoTemplate;
+        this.userRepository = userRepository;
     }
 
     @Override
@@ -84,6 +88,9 @@ public class UserMigrationRunner implements ApplicationRunner {
                 log.info("Migrated {} existing user(s) to token_version = 1.", versionResult.getModifiedCount());
             }
 
+            // 4. Backfill missing usernames for existing users
+            backfillMissingUsernames();
+
             log.info("User migration check completed successfully.");
         } catch (Exception e) {
             log.error("User startup migration encountered an unexpected error: {}", e.getMessage(), e);
@@ -126,6 +133,28 @@ public class UserMigrationRunner implements ApplicationRunner {
             }
         } catch (Exception e) {
             log.error("Failed to verify or create unique index on email: {}", e.getMessage(), e);
+        }
+    }
+
+    private void backfillMissingUsernames() {
+        try {
+            Query missingUsername = new Query(
+                    new Criteria().orOperator(
+                            Criteria.where("username").exists(false),
+                            Criteria.where("username").is(null),
+                            Criteria.where("username").is("")
+                    )
+            );
+            List<User> usersWithoutUsername = mongoTemplate.find(missingUsername, User.class);
+            for (User u : usersWithoutUsername) {
+                u.setUsername(UsernameUtils.generateUniqueUsername(u.getName(), u.getEmail(), userRepository));
+                userRepository.save(u);
+            }
+            if (!usersWithoutUsername.isEmpty()) {
+                log.info("Backfilled usernames for {} existing user(s).", usersWithoutUsername.size());
+            }
+        } catch (Exception e) {
+            log.warn("Failed to backfill usernames: {}", e.getMessage());
         }
     }
 }

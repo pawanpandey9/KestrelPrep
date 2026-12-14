@@ -1,5 +1,8 @@
 package com.kestrelprep.kestrelprep_backend.model;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
@@ -12,6 +15,9 @@ public class User {
     private String id;
 
     private String name;
+
+    @Indexed(unique = true, sparse = true)
+    private String username;
 
     @Indexed(unique = true)
     private String email;
@@ -36,6 +42,15 @@ public class User {
 
     /** Original filename of the uploaded resume */
     private String resumeName;
+
+    /** Daily check-in streak tracking */
+    private int currentStreak = 0;
+
+    private int longestStreak = 0;
+
+    private String lastCheckInDate;
+
+    private List<String> checkInDates = new ArrayList<>();
 
     public User() {
     }
@@ -63,6 +78,14 @@ public class User {
 
     public void setName(String name) {
         this.name = name;
+    }
+
+    public String getUsername() {
+        return username;
+    }
+
+    public void setUsername(String username) {
+        this.username = username;
     }
 
     public String getEmail() {
@@ -154,5 +177,40 @@ public class User {
 
     public void setResumeName(String resumeName) {
         this.resumeName = resumeName;
+    }
+
+    public int getCurrentStreak() {
+        return currentStreak;
+    }
+
+    public void setCurrentStreak(int currentStreak) {
+        this.currentStreak = currentStreak;
+    }
+
+    public int getLongestStreak() {
+        return longestStreak;
+    }
+
+    public void setLongestStreak(int longestStreak) {
+        this.longestStreak = longestStreak;
+    }
+
+    public String getLastCheckInDate() {
+        return lastCheckInDate;
+    }
+
+    public void setLastCheckInDate(String lastCheckInDate) {
+        this.lastCheckInDate = lastCheckInDate;
+    }
+
+    public List<String> getCheckInDates() {
+        if (checkInDates == null) {
+            checkInDates = new ArrayList<>();
+        }
+        return checkInDates;
+    }
+
+    public void setCheckInDates(List<String> checkInDates) {
+        this.checkInDates = checkInDates != null ? checkInDates : new ArrayList<>();
     }
 }

@@ -1,8 +1,9 @@
 package com.kestrelprep.kestrelprep_backend.dto;
 
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
-public class IdeReviewRequest {
+public class CodeReviewRequest {
 
     @Size(max = 80)
     private String role;
@@ -13,10 +14,11 @@ public class IdeReviewRequest {
     @Size(max = 64)
     private String language;
 
+    @NotBlank(message = "Code cannot be empty.")
     @Size(max = 80000)
     private String code;
 
-    public IdeReviewRequest() {
+    public CodeReviewRequest() {
     }
 
     public String getRole() {

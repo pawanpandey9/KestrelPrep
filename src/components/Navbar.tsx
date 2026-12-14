@@ -1,6 +1,7 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { useState } from 'react'
 import ThemeToggle from './ThemeToggle'
+import CandidateSearchBar from './CandidateSearchBar'
 
 function Navbar() {
   const navigate = useNavigate()
@@ -117,6 +118,13 @@ function Navbar() {
 )}
 
 
+        {/* CANDIDATE SEARCH */}
+
+        <div className="mx-4 hidden w-64 lg:block xl:w-72">
+          <CandidateSearchBar />
+        </div>
+
+
         {/* RIGHT SIDE */}
 
         <div className="flex items-center gap-3">
@@ -189,6 +197,11 @@ function Navbar() {
 
         </div>
 
+      </div>
+
+      {/* MOBILE CANDIDATE SEARCH */}
+      <div className="border-t border-slate-100 px-6 py-2.5 lg:hidden dark:border-slate-800/80">
+        <CandidateSearchBar />
       </div>
 
     </nav>

@@ -3,6 +3,8 @@ package com.kestrelprep.kestrelprep_backend.controller;
 import com.kestrelprep.kestrelprep_backend.model.User;
 import com.kestrelprep.kestrelprep_backend.model.UserRepository;
 import com.kestrelprep.kestrelprep_backend.service.FileStorageService;
+import com.kestrelprep.kestrelprep_backend.service.StreakService;
+import com.kestrelprep.kestrelprep_backend.util.UsernameUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -12,6 +14,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -32,33 +35,64 @@ public class ProfileController {
 
     private final UserRepository userRepository;
     private final FileStorageService fileStorageService;
+    private final StreakService streakService;
 
     public ProfileController(
             UserRepository userRepository,
-            FileStorageService fileStorageService
+            FileStorageService fileStorageService,
+            StreakService streakService
     ) {
         this.userRepository = userRepository;
         this.fileStorageService = fileStorageService;
+        this.streakService = streakService;
     }
 
     // -------------------------------------------------------------------------
     // GET /api/profile/me  – lightweight metadata (no file bytes)
     // -------------------------------------------------------------------------
     @GetMapping("/me")
-    public ResponseEntity<Map<String, Object>> getProfile(Authentication authentication) {
+    public ResponseEntity<Map<String, Object>> getProfile(
+            @RequestParam(value = "tz", required = false) String tz,
+            Authentication authentication
+    ) {
         User user = resolveUser(authentication);
+        if (user.getUsername() == null || user.getUsername().isBlank()) {
+            user.setUsername(UsernameUtils.generateUniqueUsername(user.getName(), user.getEmail(), userRepository));
+            userRepository.save(user);
+        }
 
-        Map<String, Object> resp = new LinkedHashMap<>();
-        resp.put("id",             user.getId());
-        resp.put("name",           user.getName());
-        resp.put("email",          user.getEmail());
-        resp.put("targetRole",     user.getTargetRole());
-        resp.put("role",           user.getRole());
-        resp.put("profileImageId", user.getProfileImageId());
-        resp.put("resumeId",       user.getResumeId());
-        resp.put("resumeName",     user.getResumeName());
+        ZoneId zoneId = streakService.resolveZone(tz);
 
+        Map<String, Object> resp = buildProfileResponse(user, zoneId);
         return ResponseEntity.ok(resp);
+    }
+
+    // -------------------------------------------------------------------------
+    // GET /api/profile/streak  – get daily check-in streak status
+    // -------------------------------------------------------------------------
+    @GetMapping("/streak")
+    public ResponseEntity<Map<String, Object>> getStreak(
+            @RequestParam(value = "tz", required = false) String tz,
+            Authentication authentication
+    ) {
+        User user = resolveUser(authentication);
+        ZoneId zoneId = streakService.resolveZone(tz);
+        return ResponseEntity.ok(streakService.getStreakStatus(user, zoneId));
+    }
+
+    // -------------------------------------------------------------------------
+    // POST /api/profile/check-in  – record today's daily check-in
+    // -------------------------------------------------------------------------
+    @PostMapping("/check-in")
+    public ResponseEntity<Map<String, Object>> checkIn(
+            @RequestParam(value = "tz", required = false) String tz,
+            @RequestBody(required = false) Map<String, String> body,
+            Authentication authentication
+    ) {
+        User user = resolveUser(authentication);
+        String resolvedTz = (tz != null && !tz.isBlank()) ? tz : (body != null ? body.get("timeZone") : null);
+        ZoneId zoneId = streakService.resolveZone(resolvedTz);
+        return ResponseEntity.ok(streakService.checkIn(user, zoneId));
     }
 
     // -------------------------------------------------------------------------
@@ -184,7 +218,7 @@ public class ProfileController {
     }
 
     // -------------------------------------------------------------------------
-    // POST /api/profile/update  – update name / targetRole in the User document
+    // POST /api/profile/update  – update name / username / targetRole in the User document
     // -------------------------------------------------------------------------
     @PostMapping("/update")
     public ResponseEntity<Map<String, Object>> updateProfile(
@@ -194,10 +228,27 @@ public class ProfileController {
         User user = resolveUser(authentication);
 
         String name = body.get("name");
+        String username = body.get("username");
         String targetRole = body.get("targetRole");
+        String tz = body.get("timeZone");
 
         if (name != null && !name.isBlank()) {
             user.setName(name.trim());
+        }
+        if (username != null && !username.isBlank()) {
+            String normalized = UsernameUtils.normalize(username);
+            if (!UsernameUtils.isValid(normalized)) {
+                return ResponseEntity.badRequest()
+                        .body(Map.of("error", "Username must be 3-30 characters and contain only letters, numbers, '.', '_' or '-'."));
+            }
+            User existingByUsername = userRepository.findByUsernameIgnoreCase(normalized);
+            if (existingByUsername != null && !existingByUsername.getId().equals(user.getId())) {
+                return ResponseEntity.status(HttpStatus.CONFLICT)
+                        .body(Map.of("error", "Username @" + normalized + " is already taken."));
+            }
+            user.setUsername(normalized);
+        } else if (user.getUsername() == null || user.getUsername().isBlank()) {
+            user.setUsername(UsernameUtils.generateUniqueUsername(user.getName(), user.getEmail(), userRepository));
         }
         if (targetRole != null) {
             user.setTargetRole(targetRole);
@@ -205,22 +256,28 @@ public class ProfileController {
 
         userRepository.save(user);
 
-        Map<String, Object> resp = new LinkedHashMap<>();
-        resp.put("id",         user.getId());
-        resp.put("name",       user.getName());
-        resp.put("email",      user.getEmail());
-        resp.put("targetRole", user.getTargetRole());
-        resp.put("role",       user.getRole());
-        resp.put("profileImageId", user.getProfileImageId());
-        resp.put("resumeId",       user.getResumeId());
-        resp.put("resumeName",     user.getResumeName());
-
-        return ResponseEntity.ok(resp);
+        ZoneId zoneId = streakService.resolveZone(tz);
+        return ResponseEntity.ok(buildProfileResponse(user, zoneId));
     }
 
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+    private Map<String, Object> buildProfileResponse(User user, ZoneId zoneId) {
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("id",             user.getId());
+        resp.put("name",           user.getName());
+        resp.put("username",       UsernameUtils.displayUsername(user));
+        resp.put("email",          user.getEmail());
+        resp.put("targetRole",     user.getTargetRole());
+        resp.put("role",           user.getRole());
+        resp.put("profileImageId", user.getProfileImageId());
+        resp.put("resumeId",       user.getResumeId());
+        resp.put("resumeName",     user.getResumeName());
+        resp.put("streak",         streakService.getStreakStatus(user, zoneId));
+        return resp;
+    }
+
     private User resolveUser(Authentication authentication) {
         String email = (String) authentication.getPrincipal();
         User user = userRepository.findByEmail(email);

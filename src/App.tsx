@@ -6,6 +6,7 @@ import ForgotPassword from './pages/ForgotPassword'
 import ResetPassword from './pages/ResetPassword'
 import Dashboard from './pages/Dashboard'
 import Profile from './pages/Profile'
+import CandidateProfile from './pages/CandidateProfile'
 import InterviewSetup from './pages/InterviewSetup'
 import Interview from './pages/Interview'
 
@@ -51,6 +52,8 @@ function App() {
           <Route path="/forgot-password" element={<ForgotPassword />} />
 
           <Route path="/reset-password" element={<ResetPassword />} />
+
+          <Route path="/candidates/:identifier" element={<CandidateProfile />} />
 
 
           {/* PROTECTED ROUTES */}

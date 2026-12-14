@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import type { ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import ThemeToggle from './ThemeToggle'
+import CandidateSearchBar from './CandidateSearchBar'
 import { apiFetch } from '../utils/api'
 
 interface SidebarLayoutProps {
@@ -230,7 +231,7 @@ function SidebarLayout({ children }: SidebarLayoutProps) {
             className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs"
             onClick={() => setMobileOpen(false)}
           />
-          <div className="relative w-72 bg-white shadow-2xl dark:bg-slate-900">
+          <div className="relative flex h-full w-72 flex-col overflow-y-auto bg-white shadow-2xl dark:bg-slate-900">
             {sidebarContent}
           </div>
         </div>
@@ -244,8 +245,28 @@ function SidebarLayout({ children }: SidebarLayoutProps) {
         </aside>
 
         {/* RIGHT CONTENT AREA */}
-        <div className="flex-1 overflow-x-hidden">
-          {children}
+        <div className="flex flex-1 flex-col overflow-x-hidden">
+          {/* TOP NAVBAR WITH CANDIDATE SEARCH */}
+          <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur-md md:px-6 dark:border-slate-800 dark:bg-slate-950/95">
+            <div className="mx-auto flex max-w-7xl items-center justify-between gap-4">
+              <div className="w-full md:max-w-md">
+                <CandidateSearchBar />
+              </div>
+
+              <div className="hidden items-center gap-3 sm:flex">
+                <Link
+                  to="/profile"
+                  className="text-xs font-medium text-slate-500 transition hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400"
+                >
+                  {user?.username ? `@${user.username}` : 'My Profile'}
+                </Link>
+              </div>
+            </div>
+          </header>
+
+          <div className="flex-1">
+            {children}
+          </div>
         </div>
       </div>
     </div>

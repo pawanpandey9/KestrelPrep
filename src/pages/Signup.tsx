@@ -6,6 +6,7 @@ function Signup() {
   const navigate = useNavigate()
 
   const [name, setName] = useState('')
+  const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
   const [targetRole, setTargetRole] = useState('')
   const [password, setPassword] = useState('')
@@ -72,6 +73,7 @@ function Signup() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: name.trim(),
+          username: username.trim() ? username.trim().replace(/^@/, '').toLowerCase() : undefined,
           email: email.trim().toLowerCase(),
           password: password,
           targetRole: targetRole,
@@ -123,6 +125,21 @@ function Signup() {
               onChange={(e) => setName(e.target.value)}
               className="mt-2 w-full rounded-lg border border-slate-200 bg-slate-50 p-3 text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
             />
+
+            {/* Username (Optional) */}
+            <label className="mt-5 block text-sm text-slate-600 dark:text-slate-300">
+              Username <span className="text-xs text-slate-400">(optional, for public profile search)</span>
+            </label>
+            <div className="mt-2 flex items-center rounded-lg border border-slate-200 bg-slate-50 px-3 focus-within:border-indigo-500 dark:border-slate-700 dark:bg-slate-950">
+              <span className="select-none text-sm font-medium text-slate-400">@</span>
+              <input
+                type="text"
+                placeholder="alex_dev"
+                value={username}
+                onChange={(e) => setUsername(e.target.value.replace(/\s+/g, '_').toLowerCase())}
+                className="w-full bg-transparent py-3 pl-1 text-slate-900 outline-none dark:text-white"
+              />
+            </div>
 
             {/* Email */}
             <label className="mt-5 block text-sm text-slate-600 dark:text-slate-300">Email</label>

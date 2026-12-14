@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import SidebarLayout from '../components/SidebarLayout'
+import DailyStreakCard, { type StreakStatus } from '../components/DailyStreakCard'
 import { apiFetch } from '../utils/api'
 
 function Profile() {
@@ -12,7 +13,9 @@ function Profile() {
 
   // ── State ──────────────────────────────────────────────────────────────────
   const [name, setName] = useState(loggedInUser?.name || '')
+  const [username, setUsername] = useState(loggedInUser?.username || '')
   const [role, setRole] = useState(loggedInUser?.targetRole || '')
+  const [initialStreak, setInitialStreak] = useState<StreakStatus | null>(null)
 
   // Profile image: we store the object-URL created from the fetched blob
   const [profileImage, setProfileImage] = useState('')
@@ -40,15 +43,25 @@ function Profile() {
 
     const fetchProfile = async () => {
       try {
-        const metaRes = await apiFetch('/api/profile/me')
+        let tz = 'UTC'
+        try {
+          tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+        } catch {
+          tz = 'UTC'
+        }
+        const metaRes = await apiFetch(`/api/profile/me?tz=${encodeURIComponent(tz)}`)
 
         if (!metaRes.ok) throw new Error('Failed to load profile')
         const meta = await metaRes.json()
 
-        // Sync name / role from DB (source of truth)
+        // Sync name / username / role / streak from DB (source of truth)
         setName(meta.name || loggedInUser.name || '')
+        setUsername(meta.username || loggedInUser.username || '')
         setRole(meta.targetRole || loggedInUser.targetRole || '')
         setSavedResumeName(meta.resumeName || (meta.resumeId ? 'resume.pdf' : ''))
+        if (meta.streak) {
+          setInitialStreak(meta.streak)
+        }
 
         // Fetch profile image if the user has one
         if (meta.profileImageId) {
@@ -270,22 +283,32 @@ function Profile() {
         setResumeUploading(false)
       }
 
-      // 2. Save name + targetRole to backend
+      // 2. Save name + username + targetRole to backend
       const updateRes = await apiFetch('/api/profile/update', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ name: name.trim(), targetRole: role }),
+        body: JSON.stringify({
+          name: name.trim(),
+          username: username.trim().replace(/^@/, '').toLowerCase(),
+          targetRole: role,
+        }),
       })
 
-      if (!updateRes.ok) throw new Error('Failed to save profile')
+      if (!updateRes.ok) {
+        const errBody = await updateRes.json().catch(() => ({}))
+        throw new Error(errBody.error || 'Failed to save profile')
+      }
+
+      const savedProfile = await updateRes.json()
 
       // 3. Update localStorage so the rest of the UI stays in sync
       const updatedUser = {
         ...loggedInUser,
-        name: name.trim(),
-        targetRole: role,
+        name: savedProfile.name || name.trim(),
+        username: savedProfile.username || username.trim().replace(/^@/, '').toLowerCase(),
+        targetRole: savedProfile.targetRole || role,
       }
       localStorage.setItem('user', JSON.stringify(updatedUser))
 
@@ -358,6 +381,13 @@ function Profile() {
           <p className="mt-2 text-slate-500 dark:text-slate-400">
             Manage your personal information and interview profile.
           </p>
+        </div>
+
+
+        {/* DAILY CHECK-IN STREAK */}
+
+        <div className="mt-8">
+          <DailyStreakCard initialStreak={initialStreak} />
         </div>
 
 
@@ -516,6 +546,32 @@ function Profile() {
                   disabled
                   className="mt-2 w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-4 py-3 text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400"
                 />
+              </div>
+
+
+              {/* USERNAME */}
+
+              <div className="md:col-span-2">
+                <label className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                  Public Username
+                </label>
+
+                <div className="mt-2 flex items-center rounded-lg border border-slate-200 bg-white px-4 focus-within:border-indigo-500 dark:border-slate-700 dark:bg-slate-950">
+                  <span className="select-none text-sm font-medium text-slate-400">@</span>
+                  <input
+                    type="text"
+                    value={username}
+                    onChange={(event) =>
+                      setUsername(event.target.value.replace(/\s+/g, '_').toLowerCase())
+                    }
+                    placeholder="your_username"
+                    className="w-full bg-transparent py-3 pl-1 text-sm outline-none dark:text-white"
+                  />
+                </div>
+
+                <p className="mt-1.5 text-xs text-slate-400">
+                  Other candidates can search your @username in the navbar to view your target role, streak, and interview activity.
+                </p>
               </div>
 
             </div>

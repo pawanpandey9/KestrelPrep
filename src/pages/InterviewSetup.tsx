@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import SidebarLayout from '../components/SidebarLayout'
+import CandidateMediaPreview from '../components/CandidateMediaPreview'
+import useMediaProctor from '../hooks/useMediaProctor'
 
 function InterviewSetup() {
   const location = useLocation()
@@ -12,7 +14,29 @@ function InterviewSetup() {
   const [difficulty, setDifficulty] = useState('Medium')
   const [interviewType, setInterviewType] = useState('Technical')
 
-  const handleStartInterview = () => {
+  const {
+    stream,
+    isChecking,
+    hasAccess,
+    cameraActive,
+    micActive,
+    micLevel,
+    error: mediaError,
+    requestAccess,
+    stopMedia,
+  } = useMediaProctor({ enforceActive: false })
+
+  useEffect(() => {
+    requestAccess()
+  }, [requestAccess])
+
+  const handleStartInterview = async () => {
+    if (!hasAccess) {
+      const granted = await requestAccess()
+      if (!granted) return
+    }
+
+    stopMedia()
     navigate('/interview', {
       state: {
         role,
@@ -30,7 +54,10 @@ function InterviewSetup() {
         {/* BACK */}
 
         <button
-          onClick={() => navigate('/roles')}
+          onClick={() => {
+            stopMedia()
+            navigate('/roles')
+          }}
           className="text-sm font-medium text-slate-500 transition hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
         >
           ← Back to roles
@@ -80,7 +107,10 @@ function InterviewSetup() {
             </div>
 
             <button
-              onClick={() => navigate('/roles')}
+              onClick={() => {
+                stopMedia()
+                navigate('/roles')
+              }}
               className="rounded-lg border border-indigo-200 bg-white px-4 py-2 text-sm font-medium text-indigo-600 transition hover:bg-indigo-50 dark:border-indigo-500/30 dark:bg-slate-900 dark:text-indigo-400 dark:hover:bg-indigo-500/10"
             >
               Change
@@ -227,7 +257,11 @@ function InterviewSetup() {
           </div>
           <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-xs font-semibold text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
             <span className="h-2 w-2 rounded-full bg-emerald-500" />
-            <span>VS Code: Extension Enabled</span>
+            <span>Code Compiler: Built-in</span>
+          </div>
+          <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/60 px-3 py-2 text-xs font-semibold text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+            <span className="h-2 w-2 rounded-full bg-amber-500" />
+            <span>Camera &amp; Mic: Required</span>
           </div>
         </div>
 
@@ -276,16 +310,39 @@ function InterviewSetup() {
         </div>
 
 
+        {/* CAMERA & MICROPHONE VERIFICATION */}
+
+        <div className="mt-6">
+          <CandidateMediaPreview
+            stream={stream}
+            cameraActive={cameraActive}
+            micActive={micActive}
+            micLevel={micLevel}
+            isChecking={isChecking}
+            error={mediaError}
+            onRetry={requestAccess}
+          />
+          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            Both camera and microphone access are required to start. Closing your camera during the session will automatically end the interview.
+          </p>
+        </div>
+
         {/* START BUTTON */}
 
-        <div className="mt-6 flex justify-end">
+        <div className="mt-6 flex flex-col items-end gap-2">
+          {!hasAccess && !isChecking && (
+            <p className="text-xs font-medium text-red-600 dark:text-red-400">
+              Enable camera and microphone access above to start the interview.
+            </p>
+          )}
 
           <button
             type="button"
             onClick={handleStartInterview}
-            className="w-full rounded-lg bg-indigo-600 px-6 py-3.5 text-sm font-semibold text-white transition hover:bg-indigo-700 sm:w-auto"
+            disabled={!hasAccess || isChecking}
+            className="w-full rounded-lg bg-indigo-600 px-6 py-3.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
           >
-            Start Interview →
+            {isChecking ? 'Checking Camera & Mic...' : 'Start Interview →'}
           </button>
 
         </div>

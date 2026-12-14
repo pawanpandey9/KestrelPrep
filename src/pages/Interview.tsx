@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import SidebarLayout from '../components/SidebarLayout'
 import InterviewerAvatar3D from '../components/InterviewerAvatar3D'
+import CodeCompilerPanel from '../components/CodeCompilerPanel'
+import CandidateMediaPreview from '../components/CandidateMediaPreview'
+import useMediaProctor from '../hooks/useMediaProctor'
 import useSpeechSynthesis from '../hooks/useSpeechSynthesis'
 import { apiFetch } from '../utils/api'
 
@@ -20,23 +23,6 @@ interface InterviewQuestion {
   feedback: string
   strengths: string[]
   improvements: string[]
-}
-
-interface SharedCodeSnippet {
-  fileName: string
-  language: string
-  content: string
-  updatedAt: number
-}
-
-interface CodeReview {
-  score: number
-  summary: string
-  timeComplexity: string
-  spaceComplexity: string
-  strengths: string[]
-  improvements: string[]
-  edgeCases: string[]
 }
 
 function Interview() {
@@ -89,21 +75,48 @@ function Interview() {
   const [showVoiceSettings, setShowVoiceSettings] = useState(false)
 
   // ---------------------------------------------
-  // VS CODE INTEGRATION & CODE SHARING STATE
+  // BUILT-IN CODE COMPILER STATE
   // ---------------------------------------------
-  const [pairingSessionId, setPairingSessionId] = useState<string | null>(null)
-  const [pairingCode, setPairingCode] = useState<string | null>(null)
-  const [isIdeConnected, setIsIdeConnected] = useState(false)
-  const [ideDeviceName, setIdeDeviceName] = useState('')
-  const [sharedSnippet, setSharedSnippet] = useState<SharedCodeSnippet | null>(null)
-  const [isPairingLoading, setIsPairingLoading] = useState(false)
-  const [copiedCode, setCopiedCode] = useState(false)
-  const [showIdePanel, setShowIdePanel] = useState(true)
-
-  // Gemini Code Review State
-  const [codeReview, setCodeReview] = useState<CodeReview | null>(null)
+  const [showCompiler, setShowCompiler] = useState(interviewType !== 'Behavioral')
   const [isReviewingCode, setIsReviewingCode] = useState(false)
-  const [codeReviewError, setCodeReviewError] = useState('')
+  const [compilerResetSignal, setCompilerResetSignal] = useState(0)
+
+  // ---------------------------------------------
+  // CAMERA & MICROPHONE ACCESS / ENFORCEMENT
+  // ---------------------------------------------
+  const [mediaGateStatus, setMediaGateStatus] = useState<'checking' | 'ready' | 'blocked'>('checking')
+  const [interviewEndedReason, setInterviewEndedReason] = useState<string | null>(null)
+  const [isInterviewClosing, setIsInterviewClosing] = useState(false)
+  const interviewStartedRef = useRef(false)
+  const isClosingRef = useRef(false)
+
+  const handleCameraClosed = useCallback(
+    (reason: string) => {
+      if (isClosingRef.current) return
+      if (recognitionRef.current) {
+        recognitionRef.current.stop()
+        recognitionRef.current = null
+      }
+      setIsListening(false)
+      stop()
+      setInterviewEndedReason(reason)
+    },
+    [stop]
+  )
+
+  const {
+    stream: mediaStream,
+    isChecking: isCheckingMedia,
+    cameraActive,
+    micActive,
+    micLevel,
+    error: mediaError,
+    requestAccess: requestMediaAccess,
+    stopMedia,
+  } = useMediaProctor({
+    enforceActive: mediaGateStatus === 'ready' && !interviewEndedReason && !isInterviewClosing,
+    onCameraClosed: handleCameraClosed,
+  })
 
   // ---------------------------------------------
   // PROCTORING & COPY / PASTE DETECTION STATE
@@ -132,7 +145,13 @@ function Interview() {
   // Detect tab switching / browser blur during active interview
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (document.hidden && !loading && question) {
+      if (
+        document.hidden &&
+        mediaGateStatus === 'ready' &&
+        !interviewEndedReason &&
+        !loading &&
+        question
+      ) {
         triggerProctorViolation(
           'Window / tab switch detected during active interview.',
           'Notice: Tab switch detected. Please stay focused in the interview room.'
@@ -142,7 +161,44 @@ function Interview() {
 
     document.addEventListener('visibilitychange', handleVisibilityChange)
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
-  }, [loading, question, isMuted])
+  }, [loading, question, isMuted, mediaGateStatus, interviewEndedReason])
+
+  // Watch browser camera permission state; revoke ends active interview immediately
+  useEffect(() => {
+    if (mediaGateStatus !== 'ready' || interviewEndedReason || isInterviewClosing) return
+    if (!navigator.permissions || !navigator.permissions.query) return
+
+    let active = true
+    let permStatus: PermissionStatus | null = null
+
+    navigator.permissions
+      .query({ name: 'camera' as PermissionName })
+      .then((status) => {
+        if (!active) return
+        permStatus = status
+        if (status.state === 'denied') {
+          stopMedia()
+          handleCameraClosed('Camera permission was revoked.')
+          return
+        }
+        status.onchange = () => {
+          if (status.state === 'denied') {
+            stopMedia()
+            handleCameraClosed('Camera permission was revoked.')
+          }
+        }
+      })
+      .catch(() => {
+        // Not all browsers support querying 'camera' permission
+      })
+
+    return () => {
+      active = false
+      if (permStatus) {
+        permStatus.onchange = null
+      }
+    }
+  }, [mediaGateStatus, interviewEndedReason, isInterviewClosing, stopMedia, handleCameraClosed])
 
   // ---------------------------------------------
   // SPEAK CURRENT QUESTION OR EVALUATION
@@ -165,8 +221,8 @@ function Interview() {
       setLoading(true)
       setError('')
       setEvaluation(null)
-      setCodeReview(null)
       setAnswer('')
+      setCompilerResetSignal((prev) => prev + 1)
 
       stop()
 
@@ -208,142 +264,56 @@ function Interview() {
   }
 
   // ---------------------------------------------
-  // INITIAL LOAD
+  // INITIAL LOAD (GATE ON CAMERA & MICROPHONE)
   // ---------------------------------------------
   useEffect(() => {
-    generateQuestion()
-
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
     if (!SpeechRecognition) {
       setSpeechSupported(false)
     }
 
-    // Auto-initiate VS Code pairing session for the interview
-    initiateIdePairing()
+    let cancelled = false
+    const verifyAndStart = async () => {
+      setMediaGateStatus('checking')
+      const granted = await requestMediaAccess()
+      if (cancelled) return
+
+      if (granted) {
+        setMediaGateStatus('ready')
+        if (!interviewStartedRef.current) {
+          interviewStartedRef.current = true
+          generateQuestion()
+        }
+      } else {
+        setMediaGateStatus('blocked')
+        setLoading(false)
+      }
+    }
+
+    verifyAndStart()
+
+    return () => {
+      cancelled = true
+    }
   }, [])
 
-  // ---------------------------------------------
-  // VS CODE PAIRING & POLLING
-  // ---------------------------------------------
-  const initiateIdePairing = async () => {
-    try {
-      setIsPairingLoading(true)
-
-      const response = await apiFetch('/api/interview/ide/pair', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      })
-
-      if (response.ok) {
-        const data = await response.json()
-        setPairingSessionId(data.sessionId)
-        setPairingCode(data.pairingCode)
+  const handleRetryMediaAndStart = async () => {
+    setMediaGateStatus('checking')
+    const granted = await requestMediaAccess()
+    if (granted) {
+      setMediaGateStatus('ready')
+      if (!interviewStartedRef.current) {
+        interviewStartedRef.current = true
+        await generateQuestion()
       }
-    } catch (err) {
-      console.warn('IDE pairing initiation failed:', err)
-    } finally {
-      setIsPairingLoading(false)
+    } else {
+      setMediaGateStatus('blocked')
     }
   }
 
-  // Polling for VS Code connection and shared code
-  useEffect(() => {
-    if (!pairingSessionId) return
-
-    const interval = setInterval(async () => {
-      try {
-        const response = await apiFetch(`/api/interview/ide/poll/${pairingSessionId}`)
-        if (response.ok) {
-          const data = await response.json()
-          setIsIdeConnected(Boolean(data.connected))
-          if (data.deviceName) {
-            setIdeDeviceName(data.deviceName)
-          }
-          if (data.latestSnippet && typeof data.latestSnippet === 'object' && data.latestSnippet.content) {
-            setSharedSnippet((prev) => {
-              if (!prev || prev.updatedAt !== data.latestSnippet.updatedAt) {
-                return data.latestSnippet
-              }
-              return prev
-            })
-          }
-        }
-      } catch (err) {
-        console.debug('Polling IDE session error:', err)
-      }
-    }, 2500)
-
-    return () => clearInterval(interval)
-  }, [pairingSessionId])
-
-  const copyPairingCode = () => {
-    if (pairingCode) {
-      navigator.clipboard.writeText(pairingCode)
-      setCopiedCode(true)
-      setTimeout(() => setCopiedCode(false), 2000)
-    }
-  }
-
-  // Insert shared code into candidate's answer box
-  const handleInsertCodeIntoAnswer = () => {
-    if (!sharedSnippet?.content) return
-    const formattedSnippet = `\n\`\`\`${sharedSnippet.language || ''}\n${sharedSnippet.content}\n\`\`\`\n`
-    setAnswer((prev) => (prev ? `${prev.trim()}\n\n${formattedSnippet}` : formattedSnippet))
-  }
-
-  // ---------------------------------------------
-  // GEMINI CODE REVIEW
-  // ---------------------------------------------
-  const handleGeminiCodeReview = async () => {
-    const codeToReview = sharedSnippet?.content || answer
-    const langToReview = sharedSnippet?.language || 'typescript'
-
-    if (!codeToReview || !codeToReview.trim()) {
-      setCodeReviewError('Please share code from VS Code or type your code in the answer box first.')
-      return
-    }
-
-    try {
-      setIsReviewingCode(true)
-      setCodeReviewError('')
-      setCodeReview(null)
-
-      const response = await apiFetch('/api/interview/ide/review', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          role,
-          question,
-          language: langToReview,
-          code: codeToReview,
-        }),
-      })
-
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}))
-        throw new Error(errData.error || 'Failed to review code with Gemini AI.')
-      }
-
-      const data = await response.json()
-      const parsed: CodeReview =
-        typeof data.review === 'string' ? JSON.parse(data.review) : data.review
-
-      setCodeReview(parsed)
-
-      // Optionally speak a brief summary using 3D avatar voice
-      if (parsed.summary && !isMuted) {
-        speak(`Gemini Code Review: ${parsed.summary}`)
-      }
-    } catch (err) {
-      console.error('Gemini code review error:', err)
-      setCodeReviewError(err instanceof Error ? err.message : 'Unable to review code.')
-    } finally {
-      setIsReviewingCode(false)
-    }
+  // Insert compiled code into candidate's answer box
+  const handleInsertCodeIntoAnswer = (formattedCode: string) => {
+    setAnswer((prev) => (prev.trim() ? `${prev.trim()}\n\n${formattedCode}` : formattedCode))
   }
 
   // ---------------------------------------------
@@ -422,10 +392,17 @@ function Interview() {
   // ---------------------------------------------
   // SUBMIT ANSWER
   // ---------------------------------------------
-  const handleSubmitAnswer = async () => {
-    if (!answer.trim()) {
+  const handleSubmitAnswer = async (overrideAnswer?: string) => {
+    const answerToSubmit =
+      typeof overrideAnswer === 'string' ? overrideAnswer : answer
+
+    if (!answerToSubmit.trim()) {
       setError('Please write or speak an answer before submitting.')
       return
+    }
+
+    if (typeof overrideAnswer === 'string') {
+      setAnswer(answerToSubmit)
     }
 
     if (isListening) {
@@ -446,7 +423,7 @@ function Interview() {
         body: JSON.stringify({
           role,
           question,
-          answer,
+          answer: answerToSubmit,
         }),
       })
 
@@ -468,7 +445,7 @@ function Interview() {
 
       const completedQuestion: InterviewQuestion = {
         question,
-        answer,
+        answer: answerToSubmit,
         score: parsedEvaluation.score,
         feedback: parsedEvaluation.feedback,
         strengths: parsedEvaluation.strengths || [],
@@ -562,11 +539,15 @@ function Interview() {
       return
     }
 
+    isClosingRef.current = true
+    setIsInterviewClosing(true)
+
     if (isListening) {
       stopListening()
     }
 
     stop()
+    stopMedia()
 
     const finalQuestion: InterviewQuestion = {
       question,
@@ -589,17 +570,153 @@ function Interview() {
   }
 
   // ---------------------------------------------
-  // EXIT
+  // EXIT / CANCEL
   // ---------------------------------------------
   const handleExitInterview = () => {
+    isClosingRef.current = true
+    setIsInterviewClosing(true)
     if (isListening) {
       stopListening()
     }
     stop()
+    stopMedia()
+    navigate('/dashboard')
+  }
+
+  const handleSaveCompletedAndExit = async () => {
+    if (completedQuestions.length > 0) {
+      const saved = await saveInterview(completedQuestions)
+      if (!saved) return
+    }
+    stopMedia()
     navigate('/dashboard')
   }
 
   const progress = (questionNumber / TOTAL_QUESTIONS) * 100
+
+  if (interviewEndedReason) {
+    return (
+      <SidebarLayout>
+        <main className="mx-auto max-w-2xl px-4 py-14 sm:px-6">
+          <div className="rounded-3xl border border-red-200 bg-white p-8 text-center shadow-sm dark:border-red-900/60 dark:bg-slate-900">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-red-100 text-3xl dark:bg-red-950/60">
+              📷
+            </div>
+            <p className="mt-4 text-xs font-bold uppercase tracking-[0.18em] text-red-600 dark:text-red-400">
+              Interview Terminated
+            </p>
+            <h1 className="mt-2 text-2xl font-bold text-slate-900 dark:text-white">
+              Interview Ended — Camera Closed
+            </h1>
+            <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">
+              {interviewEndedReason} Active camera access is mandatory throughout the interview session, so the interview has been ended.
+            </p>
+
+            <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+              Completed questions before termination:{' '}
+              <span className="font-bold text-slate-900 dark:text-white">
+                {completedQuestions.length} / {TOTAL_QUESTIONS}
+              </span>
+            </div>
+
+            {error && (
+              <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                {error}
+              </div>
+            )}
+
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              {completedQuestions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSaveCompletedAndExit}
+                  disabled={savingInterview}
+                  className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {savingInterview ? 'Saving...' : 'Save Completed & Exit'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  stopMedia()
+                  navigate('/setup', { state: { role, roleName } })
+                }}
+                className="rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                Back to Setup
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExitInterview}
+                className="rounded-xl bg-slate-950 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 dark:bg-white dark:text-slate-950"
+              >
+                Exit to Dashboard
+              </button>
+            </div>
+          </div>
+        </main>
+      </SidebarLayout>
+    )
+  }
+
+  if (mediaGateStatus !== 'ready') {
+    return (
+      <SidebarLayout>
+        <main className="mx-auto max-w-2xl px-4 py-12 sm:px-6">
+          <div className="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="text-center">
+              <p className="text-xs font-bold uppercase tracking-[0.18em] text-blue-600">
+                Pre-Interview Verification
+              </p>
+              <h1 className="mt-2 text-2xl font-bold text-slate-900 dark:text-white">
+                Camera &amp; Microphone Access Required
+              </h1>
+              <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+                Your interview cannot start until both camera and microphone permissions are enabled. Keeping your camera open is required for the entire session.
+              </p>
+            </div>
+
+            <div className="mt-6">
+              <CandidateMediaPreview
+                stream={mediaStream}
+                cameraActive={cameraActive}
+                micActive={micActive}
+                micLevel={micLevel}
+                isChecking={isCheckingMedia}
+                error={mediaError}
+                onRetry={handleRetryMediaAndStart}
+              />
+            </div>
+
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  stopMedia()
+                  navigate('/setup', { state: { role, roleName } })
+                }}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                ← Back to Setup
+              </button>
+
+              <button
+                type="button"
+                onClick={handleRetryMediaAndStart}
+                disabled={isCheckingMedia}
+                className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
+              >
+                {isCheckingMedia ? 'Checking Camera & Mic...' : 'Enable Camera & Start Interview'}
+              </button>
+            </div>
+          </div>
+        </main>
+      </SidebarLayout>
+    )
+  }
 
   return (
     <SidebarLayout>
@@ -638,15 +755,15 @@ function Interview() {
 
             <button
               type="button"
-              onClick={() => setShowIdePanel((prev) => !prev)}
+              onClick={() => setShowCompiler((prev) => !prev)}
               className={`flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold shadow-sm transition ${
-                isIdeConnected
-                  ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                showCompiler
+                  ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
               }`}
             >
-              <span className={`h-2 w-2 rounded-full ${isIdeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
-              <span>VS Code {isIdeConnected ? 'Connected' : 'Extension'}</span>
+              <span className="font-mono">{'</>'}</span>
+              <span>{showCompiler ? 'Hide Compiler' : 'Code Compiler'}</span>
             </button>
 
             <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -834,193 +951,24 @@ function Interview() {
               </div>
             </section>
 
-            {/* VS CODE EXTENSION CODE SHARING DRAWER */}
-            {showIdePanel && (
-              <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-500/10 text-blue-600 font-mono text-sm font-bold">
-                      {'{ }'}
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                        <span>VS Code Integration</span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                            isIdeConnected
-                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                              : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                          }`}
-                        >
-                          {isIdeConnected ? `Connected: ${ideDeviceName || 'VS Code'}` : 'Extension Pairing'}
-                        </span>
-                      </h3>
-                      <p className="text-xs text-slate-400">
-                        Share live code from VS Code to your interview session
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Pairing Code & Launch HUD */}
-                  <div className="flex flex-wrap items-center gap-2">
-                    {pairingCode ? (
-                      <>
-                        <a
-                          href={`vscode://kestrelprep.kestrelprep-ide/connect?code=${pairingCode}`}
-                          className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 active:scale-95"
-                          title="Click to automatically open VS Code and connect to this interview session"
-                        >
-                          <span>🚀</span>
-                          <span>Open & Connect in VS Code</span>
-                        </a>
-
-                        <div className="flex items-center gap-1.5 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/60 px-3 py-1.5 dark:border-indigo-800 dark:bg-indigo-950/30">
-                          <span className="text-[11px] text-indigo-500 uppercase font-semibold">Code:</span>
-                          <span className="font-mono text-xs font-bold tracking-wider text-indigo-700 dark:text-indigo-300">
-                            {pairingCode}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={copyPairingCode}
-                            className="ml-1 rounded px-1.5 py-0.5 text-[10px] font-semibold bg-indigo-200/60 text-indigo-800 hover:bg-indigo-200 dark:bg-indigo-900 dark:text-indigo-200"
-                          >
-                            {copiedCode ? '✓ Copied' : 'Copy'}
-                          </button>
-                        </div>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={initiateIdePairing}
-                        disabled={isPairingLoading}
-                        className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
-                      >
-                        {isPairingLoading ? 'Pairing...' : 'Generate Code'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Shared Code View or Empty State */}
-                {sharedSnippet ? (
-                  <div className="mt-4 space-y-3">
-                    <div className="flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">
-                          📄 {sharedSnippet.fileName}
-                        </span>
-                        <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] text-slate-500 dark:bg-slate-800">
-                          {sharedSnippet.language}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={handleInsertCodeIntoAnswer}
-                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                        >
-                          + Insert into Answer
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleGeminiCodeReview}
-                          disabled={isReviewingCode}
-                          className="flex items-center gap-1.5 rounded-lg bg-linear-to-r from-blue-600 to-indigo-600 px-3 py-1 text-xs font-semibold text-white shadow-sm transition hover:from-blue-700 hover:to-indigo-700 disabled:opacity-50"
-                        >
-                          <span>✨</span>
-                          <span>{isReviewingCode ? 'Reviewing...' : 'Review with Gemini AI'}</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Code Container */}
-                    <pre className="max-h-60 overflow-auto rounded-2xl border border-slate-800 bg-slate-950 p-4 font-mono text-xs text-slate-200 leading-relaxed">
-                      <code>{sharedSnippet.content}</code>
-                    </pre>
-                  </div>
-                ) : (
-                  <div className="mt-4 rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-4 text-center dark:border-slate-800 dark:bg-slate-950/50">
-                    <p className="text-xs text-slate-600 dark:text-slate-400">
-                      Click <strong className="text-blue-600 dark:text-blue-400">Open & Connect in VS Code</strong> above to launch and connect automatically, or open VS Code and press <kbd className="rounded bg-slate-200 px-1 py-0.5 dark:bg-slate-800 font-mono text-[11px]">Ctrl+Shift+P</kbd> &rarr; <code className="rounded bg-slate-200 px-1 py-0.5 dark:bg-slate-800 font-mono text-[11px]">KestrelPrep: Connect to Interview Session</code> with code{' '}
-                      <strong className="text-blue-600 dark:text-blue-400 font-mono">{pairingCode || '...'}</strong>. Then right-click any code file to share!
-                    </p>
-                  </div>
-                )}
-
-                {/* Gemini Code Review Error */}
-                {codeReviewError && (
-                  <div className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
-                    {codeReviewError}
-                  </div>
-                )}
-
-                {/* Gemini Code Review Results Card */}
-                {codeReview && (
-                  <div className="mt-4 rounded-2xl border border-indigo-200 bg-linear-to-b from-indigo-50/60 to-white p-5 dark:border-indigo-900/60 dark:from-indigo-950/30 dark:to-slate-900">
-                    <div className="flex items-start justify-between gap-4">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm">✨</span>
-                          <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                            Gemini Code Review
-                          </h4>
-                          <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-bold text-indigo-700 dark:bg-indigo-900 dark:text-indigo-300">
-                            Score: {codeReview.score}/10
-                          </span>
-                        </div>
-                        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                          {codeReview.summary}
-                        </p>
-                      </div>
-
-                      {/* Complexity Badges */}
-                      <div className="flex flex-col gap-1 text-right shrink-0">
-                        <span className="rounded-lg bg-blue-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-                          Time: {codeReview.timeComplexity}
-                        </span>
-                        <span className="rounded-lg bg-violet-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-violet-700 dark:bg-violet-950 dark:text-violet-300">
-                          Space: {codeReview.spaceComplexity}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 grid gap-3 md:grid-cols-2">
-                      {codeReview.strengths && codeReview.strengths.length > 0 && (
-                        <div className="rounded-xl border border-emerald-100 bg-emerald-50/40 p-3 dark:border-emerald-900/40 dark:bg-emerald-950/20">
-                          <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
-                            Strengths
-                          </p>
-                          <ul className="mt-1.5 space-y-1 text-xs text-slate-700 dark:text-slate-300">
-                            {codeReview.strengths.map((s, i) => (
-                              <li key={i} className="flex items-start gap-1.5">
-                                <span className="text-emerald-600">✓</span>
-                                <span>{s}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-
-                      {codeReview.improvements && codeReview.improvements.length > 0 && (
-                        <div className="rounded-xl border border-amber-100 bg-amber-50/40 p-3 dark:border-amber-900/40 dark:bg-amber-950/20">
-                          <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400 uppercase tracking-wider">
-                            Recommendations
-                          </p>
-                          <ul className="mt-1.5 space-y-1 text-xs text-slate-700 dark:text-slate-300">
-                            {codeReview.improvements.map((imp, i) => (
-                              <li key={i} className="flex items-start gap-1.5">
-                                <span className="text-amber-600">→</span>
-                                <span>{imp}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </section>
+            {/* BUILT-IN CODE COMPILER */}
+            {showCompiler && !loading && (
+              <CodeCompilerPanel
+                role={role}
+                question={question}
+                disabled={!!evaluation || submitting}
+                isMuted={isMuted}
+                onSpeak={speak}
+                onInsertIntoAnswer={handleInsertCodeIntoAnswer}
+                onSubmitCodeAnswer={async (formattedCode) => {
+                  const combinedAnswer = answer.trim()
+                    ? `${answer.trim()}\n\n${formattedCode}`
+                    : formattedCode
+                  await handleSubmitAnswer(combinedAnswer)
+                }}
+                onReviewLoadingChange={setIsReviewingCode}
+                resetSignal={compilerResetSignal}
+              />
             )}
 
             {/* ANSWER SECTION */}
@@ -1030,7 +978,7 @@ function Interview() {
                   <div>
                     <h2 className="font-semibold">Your answer</h2>
                     <p className="mt-1 text-xs text-slate-400">
-                      Type your answer, use voice dictation, or share code from VS Code.
+                      Type your answer, use voice dictation, or write &amp; run code in the built-in compiler.
                     </p>
                   </div>
 
@@ -1102,12 +1050,23 @@ function Interview() {
                         Listening to candidate voice...
                       </span>
                     )}
+
+                    {!showCompiler && !evaluation && (
+                      <button
+                        type="button"
+                        onClick={() => setShowCompiler(true)}
+                        className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold shadow-sm transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
+                      >
+                        <span className="font-mono text-blue-600 dark:text-blue-400">{'</>'}</span>
+                        <span>Open Compiler</span>
+                      </button>
+                    )}
                   </div>
 
                   {!evaluation && (
                     <button
                       type="button"
-                      onClick={handleSubmitAnswer}
+                      onClick={() => handleSubmitAnswer()}
                       disabled={!answer.trim() || submitting}
                       className="rounded-xl bg-slate-950 px-6 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200"
                     >
@@ -1216,6 +1175,17 @@ function Interview() {
               onToggleMute={toggleMute}
             />
 
+            {/* CANDIDATE CAMERA & MICROPHONE MONITOR */}
+            <CandidateMediaPreview
+              compact
+              stream={mediaStream}
+              cameraActive={cameraActive}
+              micActive={micActive}
+              micLevel={micLevel}
+              isChecking={isCheckingMedia}
+              error={mediaError}
+            />
+
             {/* PROCTORING INTEGRITY HUD BADGE */}
             {copyViolationCount > 0 && (
               <div className="rounded-2xl border border-red-500/40 bg-red-50 p-4 text-xs dark:border-red-900/60 dark:bg-red-950/40">
@@ -1305,9 +1275,15 @@ function Interview() {
                     <span className="font-semibold text-slate-700 dark:text-slate-300">External ({selectedVoice?.name ? selectedVoice.name.substring(0, 16) + '...' : 'System Natural'})</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-400">VS Code Sync</span>
+                    <span className="text-slate-400">Camera &amp; Mic</span>
                     <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                      {isIdeConnected ? 'Active' : 'Ready to pair'}
+                      {cameraActive && micActive ? 'Active (Proctored)' : 'Required'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Code Compiler</span>
+                    <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                      {showCompiler ? 'Active' : 'Available'}
                     </span>
                   </div>
                   <div className="flex justify-between">

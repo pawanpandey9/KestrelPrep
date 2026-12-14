@@ -44,6 +44,7 @@ import com.kestrelprep.kestrelprep_backend.repository.RefreshTokenRepository;
 import com.kestrelprep.kestrelprep_backend.security.JwtService;
 import com.kestrelprep.kestrelprep_backend.util.EmailUtils;
 import com.kestrelprep.kestrelprep_backend.util.PasswordPolicyValidator;
+import com.kestrelprep.kestrelprep_backend.util.UsernameUtils;
 
 @Service
 public class AuthService {
@@ -117,9 +118,23 @@ public class AuthService {
         }
 
         // New user creation - automatically verified upon signup (no email verification step needed)
+        String resolvedUsername;
+        if (request.getUsername() != null && !request.getUsername().isBlank()) {
+            resolvedUsername = UsernameUtils.normalize(request.getUsername());
+            if (!UsernameUtils.isValid(resolvedUsername)) {
+                throw new IllegalArgumentException("Username must be 3-30 characters and contain only letters, numbers, '.', '_' or '-'.");
+            }
+            if (userRepository.findByUsernameIgnoreCase(resolvedUsername) != null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "This username is already taken. Please choose another.");
+            }
+        } else {
+            resolvedUsername = UsernameUtils.generateUniqueUsername(request.getName(), email, userRepository);
+        }
+
         String hashedPassword = passwordEncoder.encode(request.getPassword());
         User newUser = new User();
         newUser.setName(request.getName() != null ? request.getName().trim() : "");
+        newUser.setUsername(resolvedUsername);
         newUser.setEmail(email);
         newUser.setPassword(hashedPassword);
         newUser.setTargetRole(request.getTargetRole() != null ? request.getTargetRole() : "");
@@ -277,6 +292,7 @@ public class AuthService {
         AuthResponse userResponse = new AuthResponse(
                 user.getId(),
                 user.getName(),
+                UsernameUtils.displayUsername(user),
                 user.getEmail(),
                 user.getTargetRole(),
                 role
@@ -357,6 +373,7 @@ public class AuthService {
         AuthResponse userResponse = new AuthResponse(
                 user.getId(),
                 user.getName(),
+                UsernameUtils.displayUsername(user),
                 user.getEmail(),
                 user.getTargetRole(),
                 user.getRole()

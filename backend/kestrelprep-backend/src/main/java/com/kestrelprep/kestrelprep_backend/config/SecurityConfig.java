@@ -78,9 +78,11 @@ public class SecurityConfig {
                                 "/api/auth/logout",
                                 "/api/auth/forgot-password",
                                 "/api/auth/reset-password",
-                                "/api/auth/verify-email",
-                                "/api/interview/ide/**"
+                                "/api/auth/verify-email"
                         ).permitAll()
+
+                        // Public candidate discovery (non-sensitive profile & interview role stats)
+                        .requestMatchers(HttpMethod.GET, "/api/candidates/**").permitAll()
 
                         // Admin only
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
