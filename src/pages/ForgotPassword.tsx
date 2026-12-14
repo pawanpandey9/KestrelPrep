@@ -1,3 +1,4 @@
+import { API_BASE } from '../utils/api'
 import { useNavigate } from 'react-router-dom'
 import { useState, useEffect } from 'react'
 import Navbar from '../components/Navbar'
@@ -37,7 +38,7 @@ function ForgotPassword() {
       setMessage('')
 
       const response = await fetch(
-        'http://localhost:8080/api/auth/forgot-password',
+        `${API_BASE}/api/auth/forgot-password`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

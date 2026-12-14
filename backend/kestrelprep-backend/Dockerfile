@@ -2,7 +2,7 @@
 # Stage 1 – dependency cache
 # Pull Maven deps in a separate layer so they survive code changes.
 # ============================================================
-FROM maven:3.9-amazoncorretto-21 AS deps
+FROM maven:3.9-eclipse-temurin-25 AS deps
 
 WORKDIR /build
 
@@ -24,7 +24,7 @@ RUN mvn package -B -q -DskipTests
 # ============================================================
 # Stage 3 – runtime (minimal JRE, no JDK, no Maven)
 # ============================================================
-FROM amazoncorretto:21-al2023-jre AS runtime
+FROM eclipse-temurin:25-jre AS runtime
 
 # Create a non-root user and group
 RUN groupadd --system appgroup && useradd --system --gid appgroup --no-create-home appuser

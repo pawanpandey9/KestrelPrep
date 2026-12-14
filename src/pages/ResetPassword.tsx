@@ -1,3 +1,4 @@
+import { API_BASE } from '../utils/api'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { useState, useEffect } from 'react'
 import Navbar from '../components/Navbar'
@@ -55,7 +56,7 @@ function ResetPassword() {
       setMessage('')
 
       const response = await fetch(
-        'http://localhost:8080/api/auth/reset-password',
+        `${API_BASE}/api/auth/reset-password`,
         {
           method: 'POST',
           headers: {

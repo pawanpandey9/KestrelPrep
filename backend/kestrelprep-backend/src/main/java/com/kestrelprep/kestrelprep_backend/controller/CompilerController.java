@@ -42,6 +42,11 @@ public class CompilerController {
 
     @PostMapping("/run")
     public ResponseEntity<CodeRunResponse> runCode(@Valid @RequestBody CodeRunRequest request) {
+        // Submitted programs must never run inside the hosted API process environment.
+        if ("true".equalsIgnoreCase(System.getenv("RENDER")) ||
+                !"true".equalsIgnoreCase(System.getenv("ALLOW_LOCAL_CODE_EXECUTION"))) {
+            return ResponseEntity.status(503).build();
+        }
         CodeRunResponse response = compilerService.runCode(
                 request.getLanguage(),
                 request.getCode(),

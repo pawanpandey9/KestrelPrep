@@ -8,7 +8,7 @@
  *   as those are legitimate security denials.
  */
 
-export const API_BASE = 'http://localhost:8080'
+export const API_BASE = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8080' : '')).replace(/\/+$/, '')
 
 /** Returns true when the stored JWT has expired (client-side check). */
 export function isTokenExpired(token: string): boolean {

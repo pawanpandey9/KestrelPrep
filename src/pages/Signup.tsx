@@ -1,3 +1,4 @@
+import { API_BASE } from '../utils/api'
 import { Link, useNavigate } from 'react-router-dom'
 import { useState } from 'react'
 import Navbar from '../components/Navbar'
@@ -68,7 +69,7 @@ function Signup() {
 
     try {
       setLoading(true)
-      const response = await fetch('http://localhost:8080/api/auth/signup', {
+      const response = await fetch(`${API_BASE}/api/auth/signup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -92,7 +93,7 @@ function Signup() {
       }, 1500)
     } catch (err) {
       if (err instanceof TypeError && err.message.includes('fetch')) {
-        setError('Cannot connect to backend server at http://localhost:8080. Please make sure the backend is running.')
+        setError('Cannot connect to backend server. Please make sure the backend is running.')
       } else if (err instanceof Error) {
         setError(err.message)
       } else {

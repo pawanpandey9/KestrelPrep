@@ -1,3 +1,4 @@
+import { API_BASE } from '../utils/api'
 import { Link, useNavigate } from 'react-router-dom'
 import { useState } from 'react'
 import Navbar from '../components/Navbar'
@@ -21,7 +22,7 @@ function Login() {
       setSubmitting(true)
       setError('')
 
-      const response = await fetch('http://localhost:8080/api/auth/login', {
+      const response = await fetch(`${API_BASE}/api/auth/login`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -47,7 +48,7 @@ function Login() {
       navigate('/dashboard')
     } catch (err) {
       if (err instanceof TypeError && err.message.includes('fetch')) {
-        setError('Cannot connect to backend server at http://localhost:8080. Please make sure the backend is running.')
+        setError('Cannot connect to backend server. Please make sure the backend is running.')
       } else if (err instanceof Error) {
         setError(err.message)
       } else {
